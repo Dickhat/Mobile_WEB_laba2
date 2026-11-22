@@ -1,28 +1,43 @@
-
 @echo off
+setlocal
 cd /d "%~dp0"
 
+REM Swagger UI renderer version (independent of /api/v1 and /api/v2).
+REM You can change this to 5.29.0 or another published swagger-ui-dist release.
+if not defined SWAGGER_UI_VERSION set "SWAGGER_UI_VERSION=5.17.14"
+
 if not exist ".venv\Scripts\python.exe" (
-    echo Python virtual environment not found.
-    echo Run: py -3 -m venv .venv
+  where py >nul 2>nul
+  if errorlevel 1 (
+    echo Python is missing. Install Python 3.10+ and enable py launcher.
     pause
     exit /b 1
+  )
+  echo Creating Python virtual environment...
+  py -3 -m venv .venv
+  if errorlevel 1 (pause & exit /b 1)
+)
+
+".venv\Scripts\python.exe" -c "import flask, jwt, cryptography" >nul 2>nul
+if errorlevel 1 (
+  echo Installing Flask dependencies...
+  ".venv\Scripts\python.exe" -m pip install -r requirements.txt
+  if errorlevel 1 (pause & exit /b 1)
 )
 
 if not exist "certs\server.crt" (
-    echo HTTPS certificate not found.
-    pause
-    exit /b 1
+  echo Missing certs\server.crt
+  echo Run: .venv\Scripts\python.exe generate_cert.py --ip YOUR_PC_IP
+  pause
+  exit /b 1
 )
-
 if not exist "certs\server.key" (
-    echo HTTPS private key not found.
-    pause
-    exit /b 1
+  echo Missing certs\server.key
+  pause
+  exit /b 1
 )
 
-set "TASKS_JWT_SECRET=6fd5f0bd4611fa1f94d46633dafbc82161627a612d865fea7ad7c536d0f40e0e"
-
-".venv\Scripts\python.exe" -m uvicorn app:app --host 0.0.0.0 --port 8443 --ssl-keyfile certs/server.key --ssl-certfile certs/server.crt
-
+echo Swagger UI version: %SWAGGER_UI_VERSION%
+echo Open https://localhost:8443/docs
+".venv\Scripts\python.exe" app.py
 pause
