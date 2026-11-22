@@ -9,7 +9,18 @@
 </head>
 <body>
 <main class="container">
- <header><div><span class="eyebrow">Aurora OS · Лабораторная работа №2</span><h1>Список задач</h1><p>REST API /api/v1 · HTTPS · JSON · JWT</p></div><a href="/docs" target="_blank" rel="noopener">Документация API ↗</a></header>
+ <header><div><span class="eyebrow">Aurora OS · Лабораторная работа №2</span><h1>Список задач</h1><p>REST API v1/v2 · HTTPS · JSON · JWT</p></div><a href="/docs" target="_blank" rel="noopener">Документация API ↗</a></header>
+ <section class="card">
+  <div class="row-form">
+    <label>Версия REST API
+      <select id="apiVersion">
+        <option value="v1">v1 — базовые CRUD-запросы</option>
+        <option value="v2">v2 — поиск, фильтрация, PATCH, сводка</option>
+      </select>
+    </label>
+  </div>
+  <p class="hint" id="versionHint">Выберите версию API.</p>
+ </section>
  <section class="card auth">
   <h2>Авторизация</h2>
   <form id="loginForm" class="row-form">
@@ -33,6 +44,17 @@
  </section>
  <section class="card">
   <div class="section-top"><h2>Мои задачи</h2><button type="button" id="reload" class="secondary">Обновить</button></div>
+  <form id="filters" class="row-form" hidden>
+    <label>Поиск (v2)<input id="filterQuery" type="search" maxlength="120" placeholder="Заголовок или описание"></label>
+    <label>Статус (v2)
+      <select id="filterStatus"><option value="">Все</option><option value="new">Новая</option><option value="in_progress">В работе</option><option value="done">Готово</option></select>
+    </label>
+    <label>Сортировка (v2)
+      <select id="filterSort"><option value="id_asc">ID ↑</option><option value="id_desc">ID ↓</option><option value="due_asc">Срок ↑</option><option value="due_desc">Срок ↓</option></select>
+    </label>
+    <button type="submit" class="secondary">Применить</button>
+  </form>
+  <p class="hint" id="summary" hidden></p>
   <p class="hint" id="cache">ETag: ещё не получен</p>
   <div id="tasks" class="task-list"><p>Войдите для загрузки задач.</p></div>
  </section>

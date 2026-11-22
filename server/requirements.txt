@@ -1,5 +1,4 @@
-fastapi>=0.110,<1
-uvicorn[standard]>=0.27,<1
+Flask>=3.0,<4
 PyJWT>=2.8,<3
-pydantic>=2,<3
 cryptography>=41,<50
+pytest>=8,<10
