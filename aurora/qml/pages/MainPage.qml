@@ -11,6 +11,7 @@ Page {
         if (statusCombo.currentIndex === 2) return "done"
         return "new"
     }
+
     function resetEditor() {
         selectedLocalId = -1
         titleField.text = ""
@@ -18,6 +19,7 @@ Page {
         dueField.text = ""
         statusCombo.currentIndex = 0
     }
+
     function loadTask(t) {
         selectedLocalId = t.localId
         titleField.text = t.title
@@ -29,19 +31,24 @@ Page {
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: content.height + Theme.paddingLarge
+
         VerticalScrollDecorator { }
+
         PullDownMenu {
             MenuItem { text: "Синхронизировать"; onClicked: backend.sync() }
+            
             MenuItem {
                 text: "Проверить ошибку 500"
                 visible: backend.authenticated && !backend.offline && !backend.busy
                 onClicked: backend.probeError(true)
             }
+
             MenuItem {
                 text: "Проверить ошибку 404"
                 visible: backend.authenticated && !backend.offline && !backend.busy
                 onClicked: backend.probeError(false)
             }
+
             MenuItem { text: "Очистить форму"; onClicked: page.resetEditor() }
         }
 
@@ -75,6 +82,7 @@ Page {
                 enabled: !backend.busy
                 onClicked: { backend.configure(addressField.text, fingerprintField.text); page.resetEditor() }
             }
+            
             TextSwitch {
                 text: "Offline-режим"
                 description: "Не отправлять запросы; сохранять изменения в SQLite"
@@ -82,6 +90,7 @@ Page {
                 checked: backend.offline
                 onClicked: backend.setOffline(checked)
             }
+
             Label {
                 width: parent.width - Theme.horizontalPageMargin * 2
                 x: Theme.horizontalPageMargin
@@ -91,6 +100,7 @@ Page {
                 wrapMode: Text.Wrap
                 font.pixelSize: Theme.fontSizeSmall
             }
+
             Label {
                 width: parent.width - Theme.horizontalPageMargin * 2
                 x: Theme.horizontalPageMargin
@@ -100,6 +110,7 @@ Page {
             }
 
             SectionHeader { text: "Вход (JWT)" }
+
             TextField {
                 id: usernameField
                 width: parent.width
@@ -107,6 +118,7 @@ Page {
                 text: backend.username.length ? backend.username : "student"
                 placeholderText: "student"
             }
+
             TextField {
                 id: passwordField
                 width: parent.width
@@ -114,6 +126,7 @@ Page {
                 placeholderText: "student123"
                 echoMode: TextInput.Password
             }
+
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: Theme.paddingMedium
@@ -130,6 +143,7 @@ Page {
             }
 
             SectionHeader { text: selectedLocalId < 0 ? "Новая задача" : "Редактирование задачи" }
+
             TextField {
                 id: titleField
                 width: parent.width
@@ -158,6 +172,7 @@ Page {
                 label: "Срок (YYYY-MM-DD)"
                 placeholderText: "2026-12-31 или пусто"
             }
+            
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: Theme.paddingMedium
@@ -190,10 +205,13 @@ Page {
             }
             Repeater {
                 model: backend.tasks
-                delegate: Column {
+                delegate: Column 
+                {
                     width: content.width
                     spacing: Theme.paddingSmall
+
                     Item { width: 1; height: Theme.paddingSmall }
+
                     Label {
                         x: Theme.horizontalPageMargin
                         width: parent.width - Theme.horizontalPageMargin * 2
@@ -203,6 +221,7 @@ Page {
                         font.pixelSize: Theme.fontSizeLarge
                         color: Theme.highlightColor
                     }
+                    
                     Label {
                         x: Theme.horizontalPageMargin
                         width: parent.width - Theme.horizontalPageMargin * 2

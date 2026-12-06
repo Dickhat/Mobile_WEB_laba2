@@ -7,6 +7,7 @@ License:    MIT
 Source0:    %{name}-%{version}.tar.gz
 
 BuildRequires: cmake
+BuildRequires: ninja
 BuildRequires: pkgconfig(auroraapp)
 BuildRequires: pkgconfig(Qt5Core)
 BuildRequires: pkgconfig(Qt5Network)
@@ -24,11 +25,11 @@ Native HTTPS REST task client with SQLite offline queue for Aurora OS.
 %autosetup
 
 %build
-%cmake
-%make_build
+%cmake -GNinja
+%ninja_build
 
 %install
-%make_install
+%ninja_install
 
 %files
 %defattr(-,root,root,-)

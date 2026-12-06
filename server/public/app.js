@@ -8,14 +8,18 @@
   var busy = false;
 
   function field(id) { return document.getElementById(id); }
+  
   function show(message) { field("message").textContent = message; }
+  
   function setHidden(id, hidden) {
     if (hidden) field(id).setAttribute("hidden", "hidden");
     else field(id).removeAttribute("hidden");
   }
+
   function updateAuth() {
     field("authStatus").textContent = http.getToken() ? "Вы вошли." : "Войдите, чтобы работать с задачами.";
   }
+  
   function updateVersion() {
     field("apiVersion").value = apiVersion;
     setHidden("filters", apiVersion !== "v2");
@@ -24,12 +28,14 @@
       ? "/api/v2 — поиск, фильтры, сортировка, PATCH и сводка."
       : "/api/v1 — GET, POST, PUT, DELETE.";
   }
+
   function setBusy(value) {
     busy = value;
     var buttons = document.getElementsByTagName("button");
     for (var i = 0; i < buttons.length; i++) buttons[i].disabled = value;
     field("apiVersion").disabled = value;
   }
+
   function resetEditor() {
     editing = null;
     field("taskForm").reset();
@@ -37,12 +43,14 @@
     field("save").textContent = "Создать задачу";
     setHidden("cancelEdit", true);
   }
+
   function clearList() {
     lastETag = "";
     field("summary").textContent = "";
     field("cache").textContent = "ETag пока отсутствует.";
     field("tasks").textContent = http.getToken() ? "Загрузка задач…" : "Войдите для загрузки задач.";
   }
+
   function api(method, path, body, headers, done) {
     http.request(method, "/api/" + apiVersion + path, body, path !== "/auth/login", headers,
       function (error, response) {
@@ -61,10 +69,12 @@
         done("HTTP " + response.status + (detail ? " — " + detail : ""));
       });
   }
+
   function finish(message) {
     setBusy(false);
     show(message);
   }
+
   function listPath() {
     if (apiVersion === "v1") return "/tasks";
     var result = ["sort=" + encodeURIComponent(field("filterSort").value)];
@@ -74,10 +84,11 @@
     if (status) result.push("status=" + encodeURIComponent(status));
     return "/tasks?" + result.join("&");
   }
+
   function refresh(success) {
     if (!http.getToken()) { finish("Сначала войдите."); return; }
     setBusy(true);
-    var headers = lastETag ? {"If-None-Match": lastETag} : {};
+    var headers = lastETag ? { "If-None-Match": lastETag } : {};
     api("GET", listPath(), null, headers, function (error, response) {
       if (error) { finish(error); return; }
       if (response.status === 304) { finish(success || "HTTP 304 — кэш актуален."); return; }
@@ -101,6 +112,7 @@
       });
     });
   }
+
   function mutate(method, path, payload) {
     setBusy(true);
     api(method, path, payload, {}, function (error, response) {
@@ -110,6 +122,7 @@
       refresh(method + " — HTTP " + response.status + ".");
     });
   }
+
   function editTask(id) {
     setBusy(true);
     api("GET", "/tasks/" + id, null, {}, function (error, response) {
@@ -126,6 +139,7 @@
       finish("GET — HTTP " + response.status + ".");
     });
   }
+
   function append(parent, tag, label, cssClass) {
     var child = document.createElement(tag);
     if (label) child.textContent = label;
@@ -133,9 +147,10 @@
     parent.appendChild(child);
     return child;
   }
+
   function taskCard(task) {
     var card = document.createElement("article");
-    var names = {"new": "Новая", in_progress: "В работе", done: "Готово"};
+    var names = { "new": "Новая", in_progress: "В работе", done: "Готово" };
     card.className = "task";
     append(card, "h3", task.title);
     append(card, "p", task.description || "Без описания");
@@ -153,63 +168,87 @@
     show("Для запросов браузеру нужна поддержка XMLHttpRequest и JSON.");
     return;
   }
+
   field("loginForm").onsubmit = function () {
     if (busy) return false;
     setBusy(true);
-    var body = JSON.stringify({username: field("login").value.trim(), password: field("password").value});
+    
+    var body = JSON.stringify({ username: field("login").value.trim(), password: field("password").value });
+    
     api("POST", "/auth/login", body, {}, function (error, response) {
       if (error || !response.data || !response.data.access_token) {
         finish(error || "Сервер не вернул токен.");
         return;
       }
+
       http.setToken(response.data.access_token);
       resetEditor();
       clearList();
+
       updateAuth();
       refresh();
     });
     return false;
   };
+
   field("logout").onclick = function () {
     http.setToken("");
+
     resetEditor();
     clearList();
+
     updateAuth();
     show("Вы вышли.");
   };
+
   field("taskForm").onsubmit = function () {
     if (busy || !http.getToken()) { if (!busy) show("Сначала войдите."); return false; }
-    var payload = {title: field("title").value.trim(), description: field("description").value,
-      status: field("status").value, due_date: field("dueDate").value.trim() || null};
+    
+    var payload = {
+      title: field("title").value.trim(), description: field("description").value,
+      status: field("status").value, due_date: field("dueDate").value.trim() || null
+    };
+
     var path = editing ? "/tasks/" + editing.id : "/tasks";
     var method = editing ? "PUT" : "POST";
+    
     if (editing && apiVersion === "v2") {
       method = "PATCH";
       var patch = {};
+
       Object.keys(payload).forEach(function (name) {
         if (payload[name] !== editing[name]) patch[name] = payload[name];
       });
+
       if (!Object.keys(patch).length) { show("Нет изменений для PATCH."); return false; }
+      
       payload = patch;
     }
     mutate(method, path, JSON.stringify(payload));
     return false;
   };
+
   field("apiVersion").onchange = function () {
     apiVersion = field("apiVersion").value;
     http.saveSetting("tasksApiVersion", apiVersion);
+    
     resetEditor();
     clearList();
+    
     updateVersion();
     if (http.getToken()) refresh();
   };
+
   field("filters").onsubmit = function () {
     if (!busy) { lastETag = ""; refresh(); }
     return false;
   };
+
   field("cancelEdit").onclick = resetEditor;
   field("reload").onclick = function () { if (!busy) refresh(); };
+
   updateVersion();
   updateAuth();
+
   if (http.getToken()) refresh();
 }());
