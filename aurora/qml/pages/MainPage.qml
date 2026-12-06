@@ -32,6 +32,16 @@ Page {
         VerticalScrollDecorator { }
         PullDownMenu {
             MenuItem { text: "Синхронизировать"; onClicked: backend.sync() }
+            MenuItem {
+                text: "Проверить ошибку 500"
+                visible: backend.authenticated && !backend.offline && !backend.busy
+                onClicked: backend.probeError(true)
+            }
+            MenuItem {
+                text: "Проверить ошибку 404"
+                visible: backend.authenticated && !backend.offline && !backend.busy
+                onClicked: backend.probeError(false)
+            }
             MenuItem { text: "Очистить форму"; onClicked: page.resetEditor() }
         }
 
@@ -63,11 +73,12 @@ Page {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: "Сохранить HTTPS-настройки"
                 enabled: !backend.busy
-                onClicked: backend.configure(addressField.text, fingerprintField.text)
+                onClicked: { backend.configure(addressField.text, fingerprintField.text); page.resetEditor() }
             }
             TextSwitch {
                 text: "Offline-режим"
                 description: "Не отправлять запросы; сохранять изменения в SQLite"
+                enabled: !backend.busy
                 checked: backend.offline
                 onClicked: backend.setOffline(checked)
             }
@@ -75,6 +86,7 @@ Page {
                 width: parent.width - Theme.horizontalPageMargin * 2
                 x: Theme.horizontalPageMargin
                 text: backend.message
+                textFormat: Text.PlainText
                 color: backend.offline ? Theme.highlightColor : Theme.primaryColor
                 wrapMode: Text.Wrap
                 font.pixelSize: Theme.fontSizeSmall
@@ -113,7 +125,7 @@ Page {
                 Button {
                     text: "Выйти"
                     enabled: !backend.busy
-                    onClicked: backend.logout()
+                    onClicked: { backend.logout(); page.resetEditor() }
                 }
             }
 
@@ -153,18 +165,21 @@ Page {
                     text: selectedLocalId < 0 ? "Создать" : "Сохранить"
                     enabled: !backend.busy && backend.username.length > 0
                     onClicked: {
-                        if (titleField.text.trim().length === 0) return
-                        if (selectedLocalId < 0)
-                            backend.createTask(titleField.text, descriptionField.text, selectedStatus(), dueField.text)
-                        else
-                            backend.updateTask(selectedLocalId, titleField.text, descriptionField.text, selectedStatus(), dueField.text)
-                        page.resetEditor()
+                        var saved = selectedLocalId < 0
+                            ? backend.createTask(titleField.text, descriptionField.text, selectedStatus(), dueField.text)
+                            : backend.updateTask(selectedLocalId, titleField.text, descriptionField.text, selectedStatus(), dueField.text)
+                        if (saved) page.resetEditor()
                     }
                 }
                 Button { text: "Отменить"; enabled: !backend.busy; onClicked: page.resetEditor() }
             }
 
             SectionHeader { text: "Локальные задачи (SQLite)" }
+            Label {
+                x: Theme.horizontalPageMargin
+                text: "В очереди синхронизации: " + backend.pendingCount
+                color: Theme.secondaryColor
+            }
             Label {
                 visible: backend.tasks.length === 0
                 width: parent.width - Theme.horizontalPageMargin * 2
@@ -183,6 +198,7 @@ Page {
                         x: Theme.horizontalPageMargin
                         width: parent.width - Theme.horizontalPageMargin * 2
                         text: modelData.title
+                        textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         font.pixelSize: Theme.fontSizeLarge
                         color: Theme.highlightColor
@@ -190,6 +206,7 @@ Page {
                     Label {
                         x: Theme.horizontalPageMargin
                         width: parent.width - Theme.horizontalPageMargin * 2
+                        textFormat: Text.PlainText
                         text: modelData.description.length ? modelData.description : "Без описания"
                         wrapMode: Text.Wrap
                         font.pixelSize: Theme.fontSizeSmall
@@ -208,7 +225,10 @@ Page {
                         anchors.horizontalCenter: parent.horizontalCenter
                         spacing: Theme.paddingMedium
                         Button { text: "Изменить"; enabled: !backend.busy; onClicked: page.loadTask(modelData) }
-                        Button { text: "Удалить"; enabled: !backend.busy; onClicked: backend.deleteTask(modelData.localId) }
+                        Button { text: "Удалить"; enabled: !backend.busy; onClicked: {
+                                if (page.selectedLocalId === modelData.localId) page.resetEditor()
+                                backend.deleteTask(modelData.localId)
+                            } }
                     }
                     Rectangle { width: parent.width; height: 1; color: Theme.secondaryColor; opacity: 0.2 }
                 }

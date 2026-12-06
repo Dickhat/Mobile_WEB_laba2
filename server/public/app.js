@@ -1,212 +1,215 @@
-"use strict";
-const $ = (selector) => document.querySelector(selector);
+(function () {
+  "use strict";
 
-let token = sessionStorage.getItem("tasksToken") || "";
-let editingId = null;
-let editingOriginal = null;
-let tasks = [];
-let lastETag = "";
-let apiVersion = sessionStorage.getItem("tasksApiVersion") === "v1" ? "v1" : "v2";
+  var http = window.TasksHttp;
+  var editing = null;
+  var lastETag = "";
+  var apiVersion = http.readSetting("tasksApiVersion") === "v1" ? "v1" : "v2";
+  var busy = false;
 
-function apiBase() { return `/api/${apiVersion}`; }
-
-function listPath() {
-  if (apiVersion === "v1") return "/tasks";
-
-  const query = new URLSearchParams();
-  const text = $("#filterQuery").value.trim();
-
-  if (text) query.set("q", text);
-  if ($("#filterStatus").value) query.set("status", $("#filterStatus").value);
-
-  query.set("sort", $("#filterSort").value);
-
-  return `/tasks?${query.toString()}`;
-}
-
-function refreshVersionUI() {
-  $("#apiVersion").value        = apiVersion;
-  $("#filters").hidden          = apiVersion !== "v2";
-  $("#summary").hidden          = apiVersion !== "v2";
-  $("#versionHint").textContent = apiVersion === "v2"
-    ? "Активна /api/v2: поиск, фильтры, сортировка, PATCH и сводка."
-    : "Активна /api/v1: классические GET, POST, PUT, DELETE без фильтров.";
-}
-
-function show(message) { $("#message").textContent = message; }
-
-function authState() { $("#authStatus").textContent = token ? "Авторизация выполнена. Доступ к API открыт." : "Войдите, чтобы работать с задачами."; }
-
-async function api(path, method="GET", payload, extraHeaders={}) {
-  const headers = {Accept: "application/json", ...extraHeaders};
-  if (payload !== undefined) headers["Content-Type"] = "application/json";
-  if (token) headers.Authorization = `Bearer ${token}`;
-
-  // Host/User-Agent устанавливаются самим браузером: JS не вправе переопределять их.
-  const response = await fetch(`${apiBase()}${path}`, {method, headers, body: payload === undefined ? undefined : JSON.stringify(payload), cache: "no-store"});
-
-  if (response.status === 304) return {status: 304, etag: response.headers.get("ETag"), data: null};
-  const text = await response.text();
-
-  let data; try { data = text ? JSON.parse(text) : null; } catch { data = {detail: text}; }
-  
-  if (!response.ok) {
-    const detail = typeof data?.detail === "string" ? data.detail : "Некорректные данные или ошибка сервера";
-
-    if (response.status === 401 && path !== "/auth/login") {
-      token = ""; tasks = []; lastETag = "";
-      sessionStorage.removeItem("tasksToken");
-      authState(); $("#tasks").textContent = "Сессия истекла. Войдите повторно.";
-    }
-
-    throw new Error(`HTTP ${response.status}: ${detail}`);
+  function field(id) { return document.getElementById(id); }
+  function show(message) { field("message").textContent = message; }
+  function setHidden(id, hidden) {
+    if (hidden) field(id).setAttribute("hidden", "hidden");
+    else field(id).removeAttribute("hidden");
+  }
+  function updateAuth() {
+    field("authStatus").textContent = http.getToken() ? "Вы вошли." : "Войдите, чтобы работать с задачами.";
+  }
+  function updateVersion() {
+    field("apiVersion").value = apiVersion;
+    setHidden("filters", apiVersion !== "v2");
+    setHidden("summary", apiVersion !== "v2");
+    field("versionHint").textContent = apiVersion === "v2"
+      ? "/api/v2 — поиск, фильтры, сортировка, PATCH и сводка."
+      : "/api/v1 — GET, POST, PUT, DELETE.";
+  }
+  function setBusy(value) {
+    busy = value;
+    var buttons = document.getElementsByTagName("button");
+    for (var i = 0; i < buttons.length; i++) buttons[i].disabled = value;
+    field("apiVersion").disabled = value;
+  }
+  function resetEditor() {
+    editing = null;
+    field("taskForm").reset();
+    field("editorTitle").textContent = "Новая задача";
+    field("save").textContent = "Создать задачу";
+    setHidden("cancelEdit", true);
+  }
+  function clearList() {
+    lastETag = "";
+    field("summary").textContent = "";
+    field("cache").textContent = "ETag пока отсутствует.";
+    field("tasks").textContent = http.getToken() ? "Загрузка задач…" : "Войдите для загрузки задач.";
+  }
+  function api(method, path, body, headers, done) {
+    http.request(method, "/api/" + apiVersion + path, body, path !== "/auth/login", headers,
+      function (error, response) {
+        if (error) { done(error); return; }
+        if ((response.status >= 200 && response.status < 300) || response.status === 304) {
+          done(null, response);
+          return;
+        }
+        if (response.status === 401 && path !== "/auth/login") {
+          http.setToken("");
+          updateAuth();
+          resetEditor();
+          clearList();
+        }
+        var detail = response.data && response.data.detail;
+        done("HTTP " + response.status + (detail ? " — " + detail : ""));
+      });
+  }
+  function finish(message) {
+    setBusy(false);
+    show(message);
+  }
+  function listPath() {
+    if (apiVersion === "v1") return "/tasks";
+    var result = ["sort=" + encodeURIComponent(field("filterSort").value)];
+    var query = field("filterQuery").value.trim();
+    var status = field("filterStatus").value;
+    if (query) result.push("q=" + encodeURIComponent(query));
+    if (status) result.push("status=" + encodeURIComponent(status));
+    return "/tasks?" + result.join("&");
+  }
+  function refresh(success) {
+    if (!http.getToken()) { finish("Сначала войдите."); return; }
+    setBusy(true);
+    var headers = lastETag ? {"If-None-Match": lastETag} : {};
+    api("GET", listPath(), null, headers, function (error, response) {
+      if (error) { finish(error); return; }
+      if (response.status === 304) { finish(success || "HTTP 304 — кэш актуален."); return; }
+      if (!Array.isArray(response.data)) { finish("Сервер прислал неверный формат списка задач."); return; }
+      lastETag = response.header("ETag");
+      field("cache").textContent = ["ETag", "Last-Modified", "Cache-Control"].map(function (name) {
+        return name + ": " + (response.header(name) || "—");
+      }).join(" · ");
+      var container = field("tasks");
+      container.textContent = response.data.length ? "" : "Пока нет задач.";
+      for (var i = 0; i < response.data.length; i++) container.appendChild(taskCard(response.data[i]));
+      var message = success || "Задач загружено: " + response.data.length + " (HTTP 200).";
+      if (apiVersion !== "v2") { finish(message); return; }
+      setBusy(true);
+      api("GET", "/tasks/summary", null, {}, function (summaryError, summary) {
+        if (summaryError || !summary.data) { finish(summaryError || "Сводка недоступна."); return; }
+        var values = summary.data;
+        field("summary").textContent = "Всего: " + values.total + " · Новых: " + values["new"] +
+          " · В работе: " + values.in_progress + " · Готово: " + values.done + " · Просрочено: " + values.overdue;
+        finish(message);
+      });
+    });
+  }
+  function mutate(method, path, payload) {
+    setBusy(true);
+    api(method, path, payload, {}, function (error, response) {
+      if (error) { finish(error); return; }
+      resetEditor();
+      lastETag = "";
+      refresh(method + " — HTTP " + response.status + ".");
+    });
+  }
+  function editTask(id) {
+    setBusy(true);
+    api("GET", "/tasks/" + id, null, {}, function (error, response) {
+      if (error || !response.data) { finish(error || "Сервер прислал неверный формат задачи."); return; }
+      editing = response.data;
+      field("title").value = editing.title;
+      field("description").value = editing.description || "";
+      field("status").value = editing.status;
+      field("dueDate").value = editing.due_date || "";
+      field("editorTitle").textContent = "Задача №" + id;
+      field("save").textContent = "Сохранить";
+      setHidden("cancelEdit", false);
+      field("title").focus();
+      finish("GET — HTTP " + response.status + ".");
+    });
+  }
+  function append(parent, tag, label, cssClass) {
+    var child = document.createElement(tag);
+    if (label) child.textContent = label;
+    if (cssClass) child.className = cssClass;
+    parent.appendChild(child);
+    return child;
+  }
+  function taskCard(task) {
+    var card = document.createElement("article");
+    var names = {"new": "Новая", in_progress: "В работе", done: "Готово"};
+    card.className = "task";
+    append(card, "h3", task.title);
+    append(card, "p", task.description || "Без описания");
+    append(card, "p", "№ " + task.id + " · " + names[task.status] +
+      " · Срок: " + (task.due_date || "не указан"), "meta");
+    var actions = append(card, "div", "", "actions");
+    append(actions, "button", "Редактировать", "secondary").onclick = function () { editTask(task.id); };
+    append(actions, "button", "Удалить", "danger").onclick = function () {
+      if (window.confirm("Удалить «" + task.title + "»?")) mutate("DELETE", "/tasks/" + task.id, null);
+    };
+    return card;
   }
 
-  return {status: response.status, data, etag: response.headers.get("ETag")};
-}
-
-function taskCard(task) {
-  const card = document.createElement("article"); 
-  card.className = "task";
-
-  const h = document.createElement("h3"); 
-  h.textContent = task.title; card.append(h);
-
-  const p = document.createElement("p"); 
-  p.textContent = task.description || "Без описания"; 
-  card.append(p);
-
-  const meta = document.createElement("div"); 
-  meta.className = "meta";
-
-  const names = {new:"Новая", in_progress:"В работе", done:"Готово"};
-  
-  meta.textContent = `№ ${task.id} · ${names[task.status]} · Срок: ${task.due_date || "не указан"}`; card.append(meta);
-  
-  const actions = document.createElement("div"); 
-  actions.className = "actions";
-
-  const edit = document.createElement("button"); 
-  edit.textContent ="Редактировать"; edit.className="secondary";
-  
-  edit.addEventListener("click", () => {
-    editingId = task.id; 
-    editingOriginal = {...task}; 
-    $("#title").value = task.title; 
-    $("#description").value = task.description || "";
-    $("#status").value = task.status; 
-    $("#dueDate").value = task.due_date || "";
-    $("#editorTitle").textContent = `Изменить задачу №${task.id}`; 
-    $("#save").textContent = "Сохранить";
-    $("#cancelEdit").hidden = false; 
-    $("#title").focus();
-  });
-
-  const del = document.createElement("button"); 
-  del.textContent = "Удалить"; 
-  del.className = "danger";
-
-  del.addEventListener("click", async () => {
-    if (!confirm(`Удалить «${task.title}»?`)) return;
-
-    try {
-      await api(`/tasks/${task.id}`, "DELETE");
-      if (editingId === task.id) resetEditor();
-      
-      lastETag = "";
-      await reload(); show("Задача удалена (204).");
-    }
-    catch(e) { show(e.message); }
-  });
-
-  actions.append(edit, del); 
-  card.append(actions); 
-  return card;
-}
-
-function resetEditor() {
-  editingId = null; 
-  editingOriginal = null; 
-  $("#taskForm").reset(); 
-  $("#editorTitle").textContent = "Новая задача";
-  $("#save").textContent = "Создать задачу"; 
-  $("#cancelEdit").hidden = true;
-}
-
-async function reload() {
-  if (!token) { $("#tasks").textContent = "Сначала войдите."; return; }
-  try {
-    // no-store forces request; conditional ETag still explicitly sent to API.
-    const response = await api(listPath(), "GET", undefined, lastETag ? {"If-None-Match":lastETag}:{});
-
-    if (response.status === 304) { show("HTTP 304 — ETag совпал, задачи не изменились."); return; }
-    
-    lastETag = response.etag || ""; 
-    tasks = response.data;
-
-    if (!Array.isArray(tasks)) throw new Error("Сервер прислал неверный формат списка задач");
-    
-    if (apiVersion === "v2") {
-      const summary = await api("/tasks/summary");
-      const x = summary.data;
-      $("#summary").textContent = `Всего: ${x.total} · Новых: ${x.new} · В работе: ${x.in_progress} · Готово: ${x.done} · Просрочено: ${x.overdue}`;
-    }
-
-    $("#cache").textContent = "ETag: " + (lastETag || "отсутствует");
-    $("#tasks").replaceChildren();
-
-    if (!tasks.length) $("#tasks").textContent="Пока нет задач.";
-    else tasks.forEach(task => $("#tasks").append(taskCard(task)));
-    
-    show(`Загружено задач: ${tasks.length} (HTTP 200).`);
-  } catch(e) { show(e.message); }
-}
-$("#loginForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  try {
-    const {data} = await api("/auth/login", "POST", {username:$("#login").value.trim(),password:$("#password").value});
-    token = data.access_token; 
-    sessionStorage.setItem("tasksToken", token);
-    lastETag=""; 
-    authState(); 
-    show("Вход выполнен."); 
-    await reload();
-  } catch(e) { show(e.message); }
-});
-$("#logout").addEventListener("click", () => {
-  token=""; tasks=[]; lastETag=""; sessionStorage.removeItem("tasksToken");
-  $("#tasks").textContent="Сначала войдите."; resetEditor(); authState(); show("Выход выполнен.");
-});
-$("#taskForm").addEventListener("submit", async (event) => {
-  event.preventDefault(); if (!token) {show("Сначала войдите.");return;}
-  const payload = {title:$("#title").value.trim(), description:$("#description").value,
-                   status:$("#status").value, due_date:$("#dueDate").value || null};
-  try {
-    let method = editingId === null ? "POST" : "PUT";
-    let body = payload;
-    if (editingId !== null && apiVersion === "v2") {
-      // v2 supports a real partial update: send only changed fields.
-      method = "PATCH";
-      body = {};
-      for (const key of ["title", "description", "status", "due_date"]) {
-        if ((payload[key] ?? "") !== (editingOriginal?.[key] ?? "")) body[key] = payload[key];
+  if (!window.XMLHttpRequest || !window.JSON) {
+    show("Для запросов браузеру нужна поддержка XMLHttpRequest и JSON.");
+    return;
+  }
+  field("loginForm").onsubmit = function () {
+    if (busy) return false;
+    setBusy(true);
+    var body = JSON.stringify({username: field("login").value.trim(), password: field("password").value});
+    api("POST", "/auth/login", body, {}, function (error, response) {
+      if (error || !response.data || !response.data.access_token) {
+        finish(error || "Сервер не вернул токен.");
+        return;
       }
-      if (Object.keys(body).length === 0) { show("Нет изменений для PATCH."); return; }
+      http.setToken(response.data.access_token);
+      resetEditor();
+      clearList();
+      updateAuth();
+      refresh();
+    });
+    return false;
+  };
+  field("logout").onclick = function () {
+    http.setToken("");
+    resetEditor();
+    clearList();
+    updateAuth();
+    show("Вы вышли.");
+  };
+  field("taskForm").onsubmit = function () {
+    if (busy || !http.getToken()) { if (!busy) show("Сначала войдите."); return false; }
+    var payload = {title: field("title").value.trim(), description: field("description").value,
+      status: field("status").value, due_date: field("dueDate").value.trim() || null};
+    var path = editing ? "/tasks/" + editing.id : "/tasks";
+    var method = editing ? "PUT" : "POST";
+    if (editing && apiVersion === "v2") {
+      method = "PATCH";
+      var patch = {};
+      Object.keys(payload).forEach(function (name) {
+        if (payload[name] !== editing[name]) patch[name] = payload[name];
+      });
+      if (!Object.keys(patch).length) { show("Нет изменений для PATCH."); return false; }
+      payload = patch;
     }
-    const path = editingId === null ? "/tasks" : `/tasks/${editingId}`;
-    const {status} = await api(path, method, body);
-    resetEditor(); lastETag=""; await reload(); show(`Операция выполнена: HTTP ${status}.`);
-  } catch(e) { show(e.message); }
-});
-$("#apiVersion").addEventListener("change", async () => {
-  apiVersion = $("#apiVersion").value;
-  sessionStorage.setItem("tasksApiVersion", apiVersion);
-  lastETag = ""; tasks = []; resetEditor(); refreshVersionUI();
-  await reload();
-});
-$("#filters").addEventListener("submit", async (event) => {
-  event.preventDefault(); lastETag = ""; await reload();
-});
-$("#cancelEdit").addEventListener("click", resetEditor);
-$("#reload").addEventListener("click", reload);
-refreshVersionUI(); authState(); if (token) reload();
+    mutate(method, path, JSON.stringify(payload));
+    return false;
+  };
+  field("apiVersion").onchange = function () {
+    apiVersion = field("apiVersion").value;
+    http.saveSetting("tasksApiVersion", apiVersion);
+    resetEditor();
+    clearList();
+    updateVersion();
+    if (http.getToken()) refresh();
+  };
+  field("filters").onsubmit = function () {
+    if (!busy) { lastETag = ""; refresh(); }
+    return false;
+  };
+  field("cancelEdit").onclick = resetEditor;
+  field("reload").onclick = function () { if (!busy) refresh(); };
+  updateVersion();
+  updateAuth();
+  if (http.getToken()) refresh();
+}());

@@ -20,6 +20,7 @@ class TaskBackend : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QString message READ message NOTIFY messageChanged)
     Q_PROPERTY(QVariantList tasks READ tasks NOTIFY tasksChanged)
+    Q_PROPERTY(int pendingCount READ pendingCount NOTIFY tasksChanged)
 public:
     explicit TaskBackend(QObject *parent = nullptr);
     ~TaskBackend();
@@ -32,15 +33,17 @@ public:
     bool busy() const { return busy_; }
     QString message() const { return message_; }
     QVariantList tasks() const;
+    int pendingCount() const;
 
     Q_INVOKABLE void configure(const QString &url, const QString &sha256Hex);
     Q_INVOKABLE void login(const QString &name, const QString &password);
     Q_INVOKABLE void logout();
     Q_INVOKABLE void setOffline(bool enabled);
     Q_INVOKABLE void sync();
-    Q_INVOKABLE void createTask(const QString &title, const QString &description,
+    Q_INVOKABLE void probeError(bool serverError);
+    Q_INVOKABLE bool createTask(const QString &title, const QString &description,
                                 const QString &status, const QString &dueDate);
-    Q_INVOKABLE void updateTask(int localId, const QString &title, const QString &description,
+    Q_INVOKABLE bool updateTask(int localId, const QString &title, const QString &description,
                                 const QString &status, const QString &dueDate);
     Q_INVOKABLE void deleteTask(int localId);
 
@@ -63,11 +66,14 @@ private:
     void downloadTasks();
     bool initDb();
     QString syncKey() const;
-    QString normalizeDueDate(const QString &date) const;
+    bool validateTask(const QString &title, const QString &description,
+                      const QString &status, const QString &dueDate);
+    bool reportFailure(int code, const QByteArray &bytes, const QString &error,
+                       const QString &context);
     bool canEdit() const;
 
-    QNetworkAccessManager network_;
     QSettings settings_;
+    QNetworkAccessManager network_;
     QSqlDatabase db_;
     QTimer periodicSync_;
     QString serverUrl_;
@@ -75,6 +81,8 @@ private:
     QString username_;
     QString token_;
     QString message_;
+    QString lastUpload_;
+    bool dbReady_ = false;
     bool offline_ = false;
     bool busy_ = false;
 };

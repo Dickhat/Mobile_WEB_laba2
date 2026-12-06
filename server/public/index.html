@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Лабораторная №2 — Список задач</title>
   <link rel="stylesheet" href="/static/style.css">
-  <script defer src="/static/app.js"></script>
 </head>
 <body>
 <main class="container">
@@ -59,7 +58,10 @@
   <div id="tasks" class="task-list"><p>Войдите для загрузки задач.</p></div>
  </section>
  <output id="message" role="status" aria-live="polite"></output>
- <footer>ПК и телефон открывают один HTTPS-адрес. Клиент посылает заголовки Accept, Content-Type, Authorization, User-Agent; браузер задаёт Host автоматически.</footer>
+ <footer>Accept, Content-Type и Authorization задаёт приложение. Host и User-Agent добавляет браузер.</footer>
+ <noscript>Для работы со списком задач включите JavaScript.</noscript>
 </main>
+<script src="/static/http.js"></script>
+<script src="/static/app.js"></script>
 </body>
 </html>

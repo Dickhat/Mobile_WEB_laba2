@@ -1,4 +1,6 @@
 """Run: cd server && python -m pytest -q."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import sys
 from pathlib import Path
 import pytest
@@ -99,3 +101,49 @@ def test_v2_patch_filters_and_swagger(client):
     assert client.get("/docs?ui=%3Cscript%3E").status_code == 400
     assert client.get("/").status_code == 200
     assert client.get("/static/app.js").status_code == 200
+
+
+def test_conditional_get_after_delete(client, monkeypatch):
+    auth = jwt_auth(client)
+    monkeypatch.setattr(service, "utc_now", lambda: datetime(2026, 12, 1, tzinfo=timezone.utc).isoformat())
+    created = client.post("/api/v1/tasks", headers=auth, json={"title": "Задача"})
+    path = created.headers["Location"]
+    previous = client.get("/api/v1/tasks", headers=auth)
+    cached = {**auth, "If-Modified-Since": previous.headers["Last-Modified"]}
+    assert client.get("/api/v1/tasks", headers=cached).status_code == 304
+    weak = "W/" + previous.headers["ETag"]
+    assert client.get("/api/v1/tasks", headers={**auth, "If-None-Match": '"other", ' + weak}).status_code == 304
+    monkeypatch.setattr(service, "utc_now", lambda: datetime(2026, 12, 2, tzinfo=timezone.utc).isoformat())
+    assert client.delete(path, headers=auth).status_code == 204
+    refreshed = client.get("/api/v1/tasks", headers=cached)
+    assert refreshed.status_code == 200 and refreshed.get_json() == []
+    assert refreshed.headers["Last-Modified"] != previous.headers["Last-Modified"]
+
+
+def test_parallel_create_retry(client):
+    auth = jwt_auth(client)
+    payload = {"title": "Задача", "client_uid": "c20015f1-dae8-4d2f-bc68-6ebfe66034ba"}
+
+    def create(_):
+        with service.app.test_client() as concurrent_client:
+            reply = concurrent_client.post("/api/v1/tasks", headers=auth, json=payload)
+            return reply.status_code, reply.get_json()["id"]
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        results = list(executor.map(create, range(4)))
+    assert sorted(code for code, _ in results) == [200, 200, 200, 201]
+    assert len({task_id for _, task_id in results}) == 1
+
+
+def test_local_docs(client):
+    for version in ("v1", "v2"):
+        response = client.get(f"/docs?api={version}")
+        html = response.get_data(as_text=True)
+        assert response.status_code == 200
+        assert f'data-path="/api/{version}/auth/login"' in html
+        assert f'data-path="/api/{version}/tasks/{{task_id}}"' in html
+        assert "cdn.jsdelivr.net" not in html
+    assert client.get("/docs").status_code == 200
+    assert client.get("/docs?api=v3").status_code == 400
+    assert client.get("/static/http.js").status_code == 200
+    assert client.get("/static/docs.js").status_code == 200

@@ -42,39 +42,39 @@
 
 ## Проверка curl
 
-Для быстрой диагностики самоподписанного HTTPS на доверенной учебной машине в curl можно использовать `-k` (только для проверки; обычный браузер и мобильное приложение так не делают):
+Из каталога `server` укажите локальный сертификат в `--cacert`. Используйте IP, указанный при выпуске сертификата.
 
 ```bash
-curl -k -i https://192.168.1.100:8443/api/v1/tasks
+curl --cacert certs/local-server.crt -i https://192.168.1.100:8443/api/v1/tasks
 # HTTP 401
 
-curl -k -X POST https://192.168.1.100:8443/api/v1/auth/login \
+curl --cacert certs/local-server.crt -X POST https://192.168.1.100:8443/api/v1/auth/login \
   -H 'Accept: application/json' -H 'Content-Type: application/json' \
   -d '{"username":"student","password":"student123"}'
 # скопируй access_token в переменную TOKEN
 
-curl -k -i https://192.168.1.100:8443/api/v1/tasks \
+curl --cacert certs/local-server.crt -i https://192.168.1.100:8443/api/v1/tasks \
   -H "Authorization: Bearer $TOKEN" -H 'Accept: application/json'
 
-curl -k -i -X POST https://192.168.1.100:8443/api/v1/tasks \
+curl --cacert certs/local-server.crt -i -X POST https://192.168.1.100:8443/api/v1/tasks \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"title":"Тестовая задача","description":"ЛР №2","status":"new","due_date":null}'
 # HTTP 201, в ответе поле id
 
-curl -k -i -X PUT https://192.168.1.100:8443/api/v1/tasks/1 \
+curl --cacert certs/local-server.crt -i -X PUT https://192.168.1.100:8443/api/v1/tasks/1 \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"title":"Исправленная задача","description":"Готово","status":"done","due_date":null}'
 # HTTP 200
 
-curl -k -i -X DELETE https://192.168.1.100:8443/api/v1/tasks/1 \
+curl --cacert certs/local-server.crt -i -X DELETE https://192.168.1.100:8443/api/v1/tasks/1 \
   -H "Authorization: Bearer $TOKEN"
 # HTTP 204
 ```
 
-Для ETag: сохрани заголовок `ETag` из GET в `ETAG`, затем передай `-H "If-None-Match: $ETAG"`. Сервер ответит `304 Not Modified`.
+Для ETag: сохрани заголовок `ETag` из GET в `ETAG`, затем передай `-H "If-None-Match: $ETAG"`. Сервер ответит `304 Not Modified`. Для условного GET можно также использовать `If-Modified-Since` со значением `Last-Modified`. ETag имеет приоритет и различает изменения в пределах одной секунды.
 
 Для `400`: POST с пустым заголовком; для `401`: отсутствующий/неправильный токен; для `403`: прочитать задачу пользователя `student` с JWT `guest`; для `404`: GET несуществующего ID; для `500`: задать `TASKS_DEMO_ERRORS=1` в окружении и вызвать авторизованный `GET /api/v1/debug/error`.
 
 ## OpenAPI
 
-FastAPI автоматически создаёт OpenAPI 3.1 JSON по адресу `/openapi.json`, Swagger UI `/docs`. Статическая копия сгенерированной схемы — `docs/openapi.json`.
+Flask отдаёт OpenAPI 3.0.3 по адресам `/openapi.json`, `/openapi/v1.json` и `/openapi/v2.json`. `/docs` отображает схему и запускает запросы в старых браузерах. `/docs?ui=modern` открывает официальный Swagger UI. Статическая копия общей схемы находится в `docs/openapi.json`.

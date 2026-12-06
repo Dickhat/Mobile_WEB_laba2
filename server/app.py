@@ -10,18 +10,17 @@ from datetime import date, datetime, timedelta, timezone
 from email.utils import format_datetime
 from hashlib import pbkdf2_hmac, sha256
 from pathlib import Path
-from functools import wraps
 import hmac
 import json
-import logging
 import os
 import re
 import secrets
 import sqlite3
+import ssl
 import uuid
 
 import jwt
-from flask import Flask, jsonify, make_response, request, send_from_directory
+from flask import Flask, jsonify, make_response, render_template, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 
 ROOT = Path(__file__).resolve().parent
@@ -31,7 +30,7 @@ def load_jwt_secret() -> str:
     value = os.getenv("TASKS_JWT_SECRET")
     if value:
         return value
-    secret_file = ROOT / "data" / "jwt_secret.txt"
+    secret_file = ROOT / "data" / "local_jwt_secret.txt"
     secret_file.parent.mkdir(parents=True, exist_ok=True)
     if not secret_file.exists():
         try:
@@ -56,7 +55,7 @@ SWAGGER_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){0,2}$")
 VALID_STATUSES = {"new", "in_progress", "done"}
 VALID_SORT = {"id_asc", "id_desc", "due_asc", "due_desc"}
 
-app = Flask(__name__, static_folder=None)
+app = Flask(__name__, static_folder=None, template_folder="public")
 app.json.ensure_ascii = False
 app.json.sort_keys = False
 
@@ -83,7 +82,10 @@ def database_error(exc: sqlite3.Error):
 
 @app.errorhandler(HTTPException)
 def http_error(exc: HTTPException):
-    return jsonify(detail=exc.description), exc.code
+    response = exc.get_response()
+    response.set_data(app.json.dumps({"detail": exc.description}))
+    response.mimetype = "application/json"
+    return response
 
 
 @app.errorhandler(Exception)
@@ -149,6 +151,12 @@ def init_db():
                 UNIQUE(owner_id, client_uid)
             );
             CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner_id);
+            CREATE TABLE IF NOT EXISTS task_changes (
+                owner_id INTEGER PRIMARY KEY REFERENCES users(id),
+                changed_at TEXT NOT NULL
+            );
+            INSERT OR IGNORE INTO task_changes(owner_id,changed_at)
+                SELECT owner_id,MAX(updated_at) FROM tasks GROUP BY owner_id;
         """)
         if os.getenv("TASKS_DEMO_USERS", "1") == "1":
             for username, password in (("student", "student123"), ("guest", "guest123")):
@@ -244,12 +252,22 @@ def cache_headers(payload, updated_at=None):
 
 
 def cached_json(payload, updated_at=None):
-    headers = cache_headers(payload, updated_at)
-    if request.headers.get("If-None-Match") == headers["ETag"]:
-        return make_response("", 304, headers)
     response = jsonify(payload)
-    response.headers.update(headers)
-    return response
+    response.headers.update(cache_headers(payload, updated_at))
+    return response.make_conditional(request)
+
+
+def load_tasks(owner):
+    with database() as con:
+        con.execute("BEGIN")
+        rows = con.execute("SELECT * FROM tasks WHERE owner_id=? ORDER BY id", (owner,)).fetchall()
+        revision = con.execute("SELECT changed_at FROM task_changes WHERE owner_id=?", (owner,)).fetchone()
+    return [task_dict(row) for row in rows], revision["changed_at"] if revision else None
+
+
+def record_task_change(con, owner, stamp):
+    con.execute("INSERT INTO task_changes(owner_id,changed_at) VALUES(?,?) "
+                "ON CONFLICT(owner_id) DO UPDATE SET changed_at=excluded.changed_at", (owner, stamp))
 
 
 def task_json(payload, status=200):
@@ -269,7 +287,7 @@ def login():
     with database() as con:
         row = con.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
     if row is None or not verify_password(password, row["password_hash"]):
-        raise ApiError(401, "Неверный логин или пароль")
+        raise ApiError(401, "Неверный логин или пароль", {"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"})
     token = jwt.encode({"sub": str(row["id"]),
                         "exp": datetime.now(timezone.utc) + timedelta(hours=JWT_LIFETIME_H)},
                        JWT_SECRET, algorithm="HS256")
@@ -280,11 +298,8 @@ def login():
 
 @app.get("/api/v1/tasks")
 def list_tasks_v1():
-    owner = require_user()
-    with database() as con:
-        rows = con.execute("SELECT * FROM tasks WHERE owner_id=? ORDER BY id", (owner,)).fetchall()
-    tasks = [task_dict(row) for row in rows]
-    return cached_json(tasks, max((t["updated_at"] for t in tasks), default=None))
+    tasks, updated_at = load_tasks(require_user())
+    return cached_json(tasks, updated_at)
 
 
 @app.get("/api/v2/tasks")
@@ -299,9 +314,7 @@ def list_tasks_v2():
         raise ApiError(400, "Недопустимая сортировка")
     if query is not None and len(query) > 120:
         raise ApiError(400, "Слишком длинный поисковый запрос")
-    with database() as con:
-        rows = con.execute("SELECT * FROM tasks WHERE owner_id=? ORDER BY id", (owner,)).fetchall()
-    tasks = [task_dict(row) for row in rows]
+    tasks, updated_at = load_tasks(owner)
     if status is not None:
         tasks = [t for t in tasks if t["status"] == status]
     if query:
@@ -315,21 +328,20 @@ def list_tasks_v2():
             dated = [t for t in tasks if t["due_date"] is not None]
             undated = [t for t in tasks if t["due_date"] is None]
             tasks = list(reversed(dated)) + undated
-    return cached_json(tasks, max((t["updated_at"] for t in tasks), default=None))
+    return cached_json(tasks, updated_at)
 
 
 @app.get("/api/v2/tasks/summary")
 def task_summary():
-    owner = require_user()
-    with database() as con:
-        rows = con.execute("SELECT status,due_date,updated_at FROM tasks WHERE owner_id=?", (owner,)).fetchall()
-    today = date.today().isoformat()
-    summary = {"total": len(rows), "new": 0, "in_progress": 0, "done": 0, "overdue": 0}
-    for row in rows:
+    tasks, updated_at = load_tasks(require_user())
+    today = date.today()
+    summary = {"total": len(tasks), "new": 0, "in_progress": 0, "done": 0, "overdue": 0}
+    for row in tasks:
         summary[row["status"]] += 1
-        if row["status"] != "done" and row["due_date"] is not None and row["due_date"] < today:
+        if row["status"] != "done" and row["due_date"] is not None and row["due_date"] < today.isoformat():
             summary["overdue"] += 1
-    return cached_json(summary, max((r["updated_at"] for r in rows), default=None))
+    midnight = datetime.combine(today, datetime.min.time()).astimezone(timezone.utc).isoformat()
+    return cached_json(summary, max(midnight, updated_at or midnight))
 
 
 @app.get("/api/v1/tasks/<int:task_id>")
@@ -352,16 +364,20 @@ def create_task():
     except (ValueError, TypeError, AttributeError):
         raise ApiError(400, "client_uid должен быть UUID")
     with database() as con:
+        con.execute("BEGIN IMMEDIATE")
         old = con.execute("SELECT * FROM tasks WHERE owner_id=? AND client_uid=?", (owner, uid)).fetchone()
-        if old:
-            return task_json(task_dict(old), 200)
+        if old is not None:
+            return task_json(task_dict(old))
         now = utc_now()
         cur = con.execute("INSERT INTO tasks(owner_id,client_uid,title,description,status,due_date,created_at,updated_at) "
                           "VALUES(?,?,?,?,?,?,?,?)",
                           (owner, uid, data["title"], data["description"], data["status"], data["due_date"], now, now))
         row = con.execute("SELECT * FROM tasks WHERE id=?", (cur.lastrowid,)).fetchone()
         task = task_dict(row)
-    return task_json(task, 201)
+        record_task_change(con, owner, now)
+    response = task_json(task, 201)
+    response.headers["Location"] = f"{request.path}/{task['id']}"
+    return response
 
 
 @app.put("/api/v1/tasks/<int:task_id>")
@@ -370,9 +386,12 @@ def update_task(task_id):
     owner = require_user()
     data = validate_task(json_body())
     with database() as con:
+        con.execute("BEGIN IMMEDIATE")
         task_or_error(con, task_id, owner)
+        now = utc_now()
         con.execute("UPDATE tasks SET title=?,description=?,status=?,due_date=?,updated_at=? WHERE id=?",
-                    (data["title"], data["description"], data["status"], data["due_date"], utc_now(), task_id))
+                    (data["title"], data["description"], data["status"], data["due_date"], now, task_id))
+        record_task_change(con, owner, now)
         row = con.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         task = task_dict(row)
     return task_json(task)
@@ -383,10 +402,13 @@ def patch_task(task_id):
     owner = require_user()
     data = validate_task(json_body(), partial=True)
     with database() as con:
+        con.execute("BEGIN IMMEDIATE")
         task_or_error(con, task_id, owner)
+        now = utc_now()
         columns = [key + "=?" for key in data] + ["updated_at=?"]
-        params = list(data.values()) + [utc_now(), task_id]
+        params = list(data.values()) + [now, task_id]
         con.execute("UPDATE tasks SET " + ",".join(columns) + " WHERE id=?", params)
+        record_task_change(con, owner, now)
         row = con.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         task = task_dict(row)
     return task_json(task)
@@ -397,8 +419,10 @@ def patch_task(task_id):
 def delete_task(task_id):
     owner = require_user()
     with database() as con:
+        con.execute("BEGIN IMMEDIATE")
         task_or_error(con, task_id, owner)
         con.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+        record_task_change(con, owner, utc_now())
     return "", 204
 
 
@@ -418,6 +442,8 @@ def index():
 
 @app.get("/static/<path:filename>")
 def static_asset(filename):
+    if filename not in {"app.js", "http.js", "docs.js", "style.css"}:
+        raise ApiError(404, "Файл не найден")
     return send_from_directory(ROOT / "public", filename)
 
 
@@ -434,12 +460,15 @@ def openapi_spec(only_version=None):
             "securitySchemes": {"BearerAuth": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}},
             "schemas": {
                 "Login": {"type": "object", "required": ["username", "password"],
+                          "example": {"username": "student", "password": "student123"},
                           "properties": {"username": {"type": "string", "example": "student"},
                                          "password": {"type": "string", "format": "password", "example": "student123"}}},
                 "Token": {"type": "object", "properties": {
                     "access_token": {"type": "string"}, "token_type": {"type": "string", "example": "bearer"},
                     "expires_in": {"type": "integer", "example": 86400}}},
                 "TaskInput": {"type": "object", "required": ["title"],
+                              "example": {"title": "Подготовить отчёт", "description": "Лабораторная работа",
+                                          "status": "new", "due_date": None},
                               "properties": {"title": {"type": "string", "minLength": 1, "maxLength": 120},
                                              "description": {"type": "string", "maxLength": 1000, "default": ""},
                                              "status": {"type": "string", "enum": ["new", "in_progress", "done"], "default": "new"},
@@ -447,7 +476,7 @@ def openapi_spec(only_version=None):
                 "TaskCreate": {"allOf": [{"$ref": "#/components/schemas/TaskInput"},
                                          {"type": "object", "properties": {"client_uid": {"type": "string", "format": "uuid", "nullable": True,
                                                                                   "description": "UUID, повторный POST с ним идемпотентен"}}}]},
-                "TaskPatch": {"type": "object", "properties": {
+                "TaskPatch": {"type": "object", "minProperties": 1, "example": {"status": "done"}, "properties": {
                     "title": {"type": "string", "minLength": 1, "maxLength": 120},
                     "description": {"type": "string", "maxLength": 1000},
                     "status": {"type": "string", "enum": ["new", "in_progress", "done"]},
@@ -474,6 +503,10 @@ def openapi_spec(only_version=None):
                       "schema": {"type": "integer", "minimum": 1}}
     post_body = lambda name: {"required": True, "content": {"application/json": {"schema": schema(name)}}}
     security = [{"BearerAuth": []}]
+    cache_parameters = [{"name": name, "in": "header", "schema": {"type": "string"}}
+                        for name in ("If-None-Match", "If-Modified-Since")]
+    validators = {name: {"schema": {"type": "string"}} for name in ("ETag", "Last-Modified", "Cache-Control")}
+    not_modified = {"description": "Представление не изменилось"}
     common_errors = {str(code): {"description": label, "content": {"application/json": {"schema": schema("Error")}}}
                      for code, label in ((400, "Неверный запрос"), (401, "Нет/неверный JWT"),
                                          (403, "Нет доступа"), (404, "Не найдено"), (500, "Ошибка сервера"))}
@@ -494,24 +527,24 @@ def openapi_spec(only_version=None):
                 {"name": "q", "in": "query", "schema": {"type": "string", "maxLength": 120}},
                 {"name": "sort", "in": "query", "schema": {"type": "string", "enum": sorted(VALID_SORT), "default": "id_asc"}}
             ]
-        list_resp = {"200": {"description": "Массив задач", "headers": {
-            "ETag": {"schema": {"type": "string"}}, "Last-Modified": {"schema": {"type": "string"}},
-            "Cache-Control": {"schema": {"type": "string"}}},
+        list_resp = {"200": {"description": "Массив задач", "headers": validators,
             "content": {"application/json": {"schema": {"type": "array", "items": schema("Task")}}}},
-            "304": {"description": "ETag совпал"}, **common_errors}
+            "304": not_modified, **common_errors}
+        created = json_response(201, "Создано", "Task")["201"]
+        created["headers"] = {"Location": {"description": "Путь к новой задаче", "schema": {"type": "string"}}}
         spec["paths"][base + "/tasks"] = {
             "get": {"tags": [task_tag], "summary": "Список задач", "security": security,
-                    "parameters": list_parameters + [{"name": "If-None-Match", "in": "header", "schema": {"type": "string"}}],
+                    "parameters": list_parameters + cache_parameters,
                     "responses": list_resp},
             "post": {"tags": [task_tag], "summary": "Создать задачу (идемпотентный client_uid)",
                      "security": security, "requestBody": post_body("TaskCreate"),
-                     "responses": {**json_response(201, "Создано", "Task"),
+                     "responses": {"201": created,
                                    **json_response(200, "Повтор client_uid", "Task"), **common_errors}}
         }
         item_methods = {
             "get": {"tags": [task_tag], "summary": "Получить задачу", "security": security,
-                    "parameters": [item_parameter, {"name": "If-None-Match", "in": "header", "schema": {"type": "string"}}],
-                    "responses": {**json_response(200, "Задача", "Task"), "304": {"description": "ETag совпал"}, **common_errors}},
+                    "parameters": [item_parameter] + cache_parameters,
+                    "responses": {**json_response(200, "Задача", "Task"), "304": not_modified, **common_errors}},
             "put": {"tags": [task_tag], "summary": "Заменить поля задачи", "security": security,
                     "parameters": [item_parameter], "requestBody": post_body("TaskInput"),
                     "responses": {**json_response(200, "Обновлено", "Task"), **common_errors}},
@@ -519,6 +552,7 @@ def openapi_spec(only_version=None):
                        "parameters": [item_parameter],
                        "responses": {"204": {"description": "Удалено без тела"}, **common_errors}}
         }
+        item_methods["get"]["responses"]["200"]["headers"] = validators
         if version == "v2":
             item_methods["patch"] = {"tags": [task_tag], "summary": "Частично изменить задачу",
                                      "security": security, "parameters": [item_parameter],
@@ -526,13 +560,15 @@ def openapi_spec(only_version=None):
                                      "responses": {**json_response(200, "Обновлено", "Task"), **common_errors}}
             spec["paths"][base + "/tasks/summary"] = {
                 "get": {"tags": [task_tag], "summary": "Статистика задач", "security": security,
+                        "parameters": cache_parameters,
                         "responses": {**json_response(200, "Статистика", "Summary"),
-                                      "304": {"description": "ETag совпал"}, **common_errors}}
+                                      "304": not_modified, **common_errors}}
             }
+            spec["paths"][base + "/tasks/summary"]["get"]["responses"]["200"]["headers"] = validators
         spec["paths"][base + "/tasks/{task_id}"] = item_methods
         spec["paths"][base + "/debug/error"] = {
             "get": {"tags": [task_tag], "summary": "Демонстрация 403/500", "security": security,
-                    "responses": {"403": common_errors["403"], "500": common_errors["500"]}}}
+                    "responses": {code: common_errors[code] for code in ("401", "403", "500")}}}
     return spec
 
 
@@ -561,44 +597,22 @@ def swagger_local_asset(version, asset):
 
 @app.get("/docs")
 def swagger_docs():
-    # Change Swagger UI renderer version independently from REST API versions.
-    version = request.args.get("ui", SWAGGER_UI_VERSION)
-    if not SWAGGER_VERSION_RE.fullmatch(version):
-        raise ApiError(400, "Неверная версия Swagger UI (пример: 5.17.14)")
-    local = ROOT / "swagger_assets" / version
-    if all((local / x).is_file() for x in (
-        "swagger-ui-bundle.js", "swagger-ui-standalone-preset.js", "swagger-ui.css")):
-        assets = f"/swagger-assets/{version}"
-        source = "локальная копия"
+    ui = request.args.get("ui", "legacy")
+    if ui == "legacy":
+        version = request.args.get("api", "v1")
+        if version not in {"v1", "v2"}:
+            raise ApiError(400, "Версия API должна быть v1 или v2")
+        spec = openapi_spec(version)
+        html = render_template("docs.html", spec=spec, version=version)
     else:
-        assets = f"https://cdn.jsdelivr.net/npm/swagger-ui-dist@{version}"
-        source = "CDN (нужен интернет в браузере)"
-    docs = '''<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Aurora Tasks — Swagger UI</title>
-<link rel="stylesheet" href="__ASSETS__/swagger-ui.css">
-<style>body{margin:0;background:#fafafa} .version-info{font:14px Arial,sans-serif;padding:10px 16px;background:#e8f1ff}</style>
-</head><body><div class="version-info"><strong>Swagger UI __VERSION__</strong> (__SOURCE__).
- REST API v1/v2 выбирается в выпадающем списке документации.
- <a href="/?from=docs">Открыть браузерный клиент</a></div>
-<div id="swagger-ui"></div>
-<script src="__ASSETS__/swagger-ui-bundle.js"></script>
-<script src="__ASSETS__/swagger-ui-standalone-preset.js"></script>
-<script>
-window.onload = function() {
-  window.ui = SwaggerUIBundle({
-    urls: [{url:'/openapi/v1.json',name:'REST API v1'},
-           {url:'/openapi/v2.json',name:'REST API v2'}],
-    'urls.primaryName':'REST API v2',
-    dom_id:'#swagger-ui', deepLinking:true,
-    presets:[SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
-    layout:'StandaloneLayout',
-    persistAuthorization:true,
-    displayRequestDuration:true
-  });
-};
-</script></body></html>'''
-    html = docs.replace("__ASSETS__", assets).replace("__VERSION__", version).replace("__SOURCE__", source)
+        version = SWAGGER_UI_VERSION if ui == "modern" else ui
+        if not SWAGGER_VERSION_RE.fullmatch(version):
+            raise ApiError(400, "Неверная версия Swagger UI (пример: 5.17.14)")
+        local = ROOT / "swagger_assets" / version
+        files = ("swagger-ui-bundle.js", "swagger-ui-standalone-preset.js", "swagger-ui.css")
+        assets = (f"/swagger-assets/{version}" if all((local / name).is_file() for name in files)
+                  else f"https://cdn.jsdelivr.net/npm/swagger-ui-dist@{version}")
+        html = render_template("swagger.html", version=version, assets=assets)
     response = make_response(html)
     response.headers["Content-Type"] = "text/html; charset=utf-8"
     response.headers["Cache-Control"] = "no-store"
@@ -607,10 +621,13 @@ window.onload = function() {
 
 if __name__ == "__main__":
     init_db()
-    cert = ROOT / "certs" / "server.crt"
-    key = ROOT / "certs" / "server.key"
+    cert = Path(os.getenv("TASKS_TLS_CERT", str(ROOT / "certs" / "local-server.crt")))
+    key = Path(os.getenv("TASKS_TLS_KEY", str(ROOT / "certs" / "local-server.key")))
     if not cert.is_file() or not key.is_file():
         raise SystemExit("Создайте сертификат: python generate_cert.py --ip IP_ВАШЕГО_ПК")
-    print("Flask HTTPS: https://127.0.0.1:8443/docs (учебная LAN-конфигурация)")
-    app.run(host="0.0.0.0", port=int(os.getenv("TASKS_PORT", "8443")),
-            ssl_context=(str(cert), str(key)), debug=False, threaded=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(cert, key)
+    port = int(os.getenv("TASKS_PORT", "8443"))
+    print(f"Flask HTTPS: https://localhost:{port}/docs")
+    app.run(host="0.0.0.0", port=port, ssl_context=context, debug=False, threaded=True)
